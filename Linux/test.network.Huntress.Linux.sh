@@ -11,16 +11,16 @@
 # keep it in the same directory as the script:  https://raw.githubusercontent.com/huntresslabs/support/refs/heads/main/URLdata.json
 # Restrictions (primarily for test accuracy/security): 
 #   - Script/JSON file must not be in a root directory ./
-#   - Script/JSON file directory must not be writable by non-admins
 #   - Script/JSON file directory must not be a symbolic link
 #   - JSON file must have a last modified time of no more than 2 weeks ago
-#   = If any of the above fail, script will download from github into a temporary directory that will be deleted when script is done.
+#   ~ To prevent interference, it's recommended to run this from admin-only directories
+#   = If any of the above - fail, script will download from github into a temporary directory that will be deleted when script is done.
 
 # macOS version of this script can be found here:
 #   https://raw.githubusercontent.com/huntresslabs/support/refs/heads/main/macOS/Test.network.Huntress.sh
 
 # --> this section marker is for internal use 
-latestUpdate="Huntress Network Tester: Linux Bash, last updated November 30, 2026"
+latestUpdate="Huntress Network Tester: Linux Bash, last updated December 1, 2026"
 DebugLog="huntress_network_test.log"
 
 # adds time stamp to a message and then writes that to the log file
@@ -46,7 +46,7 @@ logger "------------------------------------------------------------------------
 # Simple test just to establish working DNS and basic internet connectivity
 function simpleTest {
      logger "-- Testing DNS resolution and port 443 connectivity --"
-     curlOutput="$(sudo curl -fsS --connect-timeout 5 --max-time 10 "https://huntress.io" 2>&1 | head -n 20 )"
+     curlOutput="$(curl -fsS --connect-timeout 5 --max-time 10 "https://huntress.io" 2>&1 | head -n 20 )"
      if [[ "$curlOutput" == *"<title>Huntress Management Console</title>"* ]]; then
           logger "[DNS Resolution / port 443 connection successful]"
      else
@@ -95,17 +95,12 @@ declare -a expSubject=()             # the expected subject (leaf certificate)
 declare -a expIssuerName=()          # used for wildcard matching
 
 
-# In order to ensure accurate test results, reduce chance of interference by only using admin-writable directories
-# Also looking for sym links, as that's another way users could potentially gain write-access to this data.
+# Increase accuracy by rejecting old JSON data, root directory, or symbolic links
 function JSONSecurityChecks {
      if ! [ -z "$localJSONOverride" ]; then
           # if the override is the root directory, use a temp directory
           if [[ "$localJSONOverride" == "/" ]]; then
                logger "Caution: Running from root directory is not recommended (localJSONOverride), using temporary directory"
-               useTempDIR
-          # If the localJSONOverride variable is set and location is writable by non-admins, use temp directory.
-          elif [[ "$(stat -c %a "$localJSONOverride" 2>/dev/null || stat -f %p "$localJSONOverride" | tail -c 4)" = "777" ]]; then
-               logger "Warning: JSON (override) directory is writable by non-admins, using a temporary directory instead!"
                useTempDIR
           # Symbolic links could potentially give a user limited access to a directory they normally can't access.
           elif [[ -L "$localJSONOverride" ]] || [[ -L "$localJSONOverride/URLdata.json" ]]; then
@@ -113,7 +108,6 @@ function JSONSecurityChecks {
                useTempDIR
           fi
      else
-          localPerm="$(stat -c %a "$scriptDIR" 2>/dev/null || stat -f %p "$scriptDIR" | tail -c 1)"
           # Symbolic links could potentially give a user limited access to a directory they normally can't access.
           if [[ -L "$localJSON" ]]; then
                logger "Local JSON is a symbolic link, using temporary directory instead."
@@ -121,10 +115,6 @@ function JSONSecurityChecks {
           # if the script is ran from the root directory and there isn't a local override, use a temp directory
           elif [[ "$scriptDIR" == "/" ]]; then 
                logger "Caution: Running from root directory is not recommended (localJSON), using temporary directory"
-               useTempDIR
-          # if the directory is writable by all users, use temp directory instead
-          elif [[ "$localPerm" = "7" || "$localPerm" = "6" ]]; then
-               logger "Warning: JSON file directory is writable by non-admins, using a temporary directory instead!"
                useTempDIR
           fi
      fi
@@ -159,12 +149,16 @@ function getLocalJSON {
 
      # look for local JSON file
      if [[ -f "$localJSON" ]]; then
+          # local JSON is within grace period
           if [[ $(find "$localJSON" -type f -mtime -"$gracePeriodForJSON" -print) ]]; then
                lastWrite="$(date -r "$localJSON" '+%Y-%m-%d %H:%M:%S %Z')"
                logger "Using $localJSON from $lastWrite"
                getJSON false
+          # else use temp directory
           else
-               logger "Local JSON file is stale, downloading new version from github"
+               logger "Local JSON file is stale, downloading new version from github into temp directory"
+               useTempDIR
+               localJSON="${localJSONOverride}URLdata.json"
                getJSON true
           fi
      # no existing files found, look for a writable directory
@@ -189,12 +183,13 @@ function getJSON {
 
      # retrieve URLs, cert Issuer, and cert Subject from Huntress github
      if $downloadFromGithub; then
-          if curl -fsSL --tlsv1.2 -o "$localJSON" "$gitURL"; then
+          if curl -fsSL --tlsv1.2 --connect-timeout 10 --max-time 30 -o "$localJSON" "$gitURL"; then
                logger "Download successful from github!"
                logger
           else 
                logger "Unable to connect to github, if you can't allow connections to githubusercontent.com then download this file and save it in same DIR as this script."
                logger "$gitURL"
+               logger "If you're unaware of any connection restrictions to github, try running the script again."
                exit 1
           fi
      fi
@@ -311,7 +306,7 @@ function certTest {
           fi
      done
      # list every cert failure so the appropriate DPI system can be adjusted, if any of the URLs were successful in cert retrieval
-     if [[ "$certFailCounter" -gt 0 && $certRetrieveFailure -lt $iMax ]]; then
+     if [[ "$certFailCounter" -gt 0 && $certRetrieveFailure -lt ${#certURLs[@]} ]]; then
           for item in "${failURLs[@]}"; do
                certFail "$item"
           done
