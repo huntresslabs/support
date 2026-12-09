@@ -187,7 +187,7 @@ if (Update-ActiveAppControlPolicies -System32 $system32) {
 if ($removedCount -eq 0) {
     Write-Warning ('Unable to refresh App Control policies. If a Huntress policy is still blocking ' +
         'applications, reboot this host to unload it.')
-    exit $ExitSuccess
+    exit $ExitRebootRequired
 }
 
 Write-Warning ('The policy files were removed, but Windows could not reload its App Control policies. ' +
